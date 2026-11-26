@@ -11,14 +11,21 @@ import { Badge, DataTable, ErrorMessage, Pager, Select } from "../components/wid
 const FILES = "files";
 const MATCHES = "matches";
 const TABLE_PAGE = 100;
-const FILE_STATUSES = ["ok", "not_js", "parse_error"];
+const FILE_STATUSES = ["ok", "not_js", "parse_error", "read_error"];
+const FILE_SOURCES = ["dir", "jxscout", "katana"];
 const FILTER_DEBOUNCE_MS = 200;
 
 type Tab = typeof FILES | typeof MATCHES;
 
 type FileRow = {
   id: number;
+  /** Le chemin, sinon l'URL. */
   path: string;
+  url: string | null;
+  hostname: string | null;
+  referrer: string | null;
+  timestamp: string | null;
+  source: string;
   status: string;
   matches: number;
   leads: number;
@@ -45,6 +52,10 @@ const monoClip = (text: string, title?: string) => (
 function filesColumns() {
   return [
     { title: "fichier", cell: (f: FileRow) => monoClip(f.path) },
+    { title: "source", cell: (f: FileRow) => f.source },
+    { title: "hostname", cell: (f: FileRow) => f.hostname ?? "" },
+    { title: "référent", cell: (f: FileRow) => (f.referrer ? monoClip(f.referrer) : "") },
+    { title: "collecté", cell: (f: FileRow) => f.timestamp ?? "" },
     { title: "statut", cell: (f: FileRow) => <Badge value={f.status} /> },
     { title: "matches", cell: (f: FileRow) => String(f.matches) },
     { title: "leads", cell: (f: FileRow) => String(f.leads) },
@@ -77,6 +88,8 @@ export function CorpusView({ api }: { api: ParagoneApi }) {
   const [offset, setOffset] = useState(0);
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
+  const [source, setSource] = useState("");
+  const [hostname, setHostname] = useState("");
   const [fileId, setFileId] = useState("");
   const [analyzer, setAnalyzer] = useState("");
 
@@ -84,7 +97,7 @@ export function CorpusView({ api }: { api: ParagoneApi }) {
   const [matches, setMatches] = useState<{ rows: MatchRow[]; total: number } | null>(null);
   const [error, setError] = useState<unknown>(null);
 
-  const filters = tab === FILES ? { status, q } : { file_id: fileId, analyzer };
+  const filters = tab === FILES ? { status, q, source, hostname } : { file_id: fileId, analyzer };
 
   useEffect(() => {
     let cancelled = false;
@@ -105,11 +118,15 @@ export function CorpusView({ api }: { api: ParagoneApi }) {
     return () => {
       cancelled = true;
     };
-  }, [api, tab, offset, status, q, fileId, analyzer]);
+  }, [api, tab, offset, status, q, source, hostname, fileId, analyzer]);
 
   const debouncedSetQ = useDebouncedCallback((v: string) => {
     setOffset(0);
     setQ(v);
+  }, FILTER_DEBOUNCE_MS);
+  const debouncedSetHostname = useDebouncedCallback((v: string) => {
+    setOffset(0);
+    setHostname(v);
   }, FILTER_DEBOUNCE_MS);
   const debouncedSetAnalyzer = useDebouncedCallback((v: string) => {
     setOffset(0);
@@ -144,9 +161,24 @@ export function CorpusView({ api }: { api: ParagoneApi }) {
           <>
             <input
               type="search"
-              placeholder="chemin contient…"
+              placeholder="chemin ou URL contient…"
               defaultValue={q}
               onChange={(e) => debouncedSetQ(e.target.value.trim())}
+            />
+            <input
+              type="search"
+              placeholder="hostname exact"
+              defaultValue={hostname}
+              onChange={(e) => debouncedSetHostname(e.target.value.trim().toLowerCase())}
+            />
+            <Select
+              placeholder="source"
+              options={FILE_SOURCES.map((s) => ({ value: s, label: s }))}
+              value={source}
+              onChange={(v) => {
+                setOffset(0);
+                setSource(v);
+              }}
             />
             <Select
               placeholder="statut"

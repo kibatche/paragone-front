@@ -286,15 +286,6 @@ export function TriageView({
               onChange={(v) => triage.setFilter("unjudged", v).catch(setError)}
             />
           ) : null}
-          {mode.isJudged && vocabulary?.languages?.length ? (
-            <select value={state.lang} onChange={(e) => triage.setLang(e.target.value).catch(setError)}>
-              {vocabulary.languages.map((l: string) => (
-                <option key={l} value={l}>
-                  dossier {l}
-                </option>
-              ))}
-            </select>
-          ) : null}
         </div>
       </div>
       <div className="masks">

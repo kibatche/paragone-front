@@ -138,6 +138,28 @@ Pas de projet choisi au premier lancement (le dossier de démarrage par
 défaut, `$HOME`, n'en a pas) -- c'est voulu : ouvrir ou créer le vôtre
 depuis cet onglet.
 
+## Vérification live des leads
+
+Le moteur de campagne est celui de paragone (dépôt `paragone`, `srcs/agents/`) : il lance les agents
+testeurs dans leurs conteneurs et écrit les verdicts dans `findings.db`. Ce dépôt n'en porte
+aucun ; il pilote paragone par son API, de trois façons :
+
+- l'onglet **Vérification** (build Hermes et build autonome) : `POST /api/verify`, état par
+  `GET /api/jobs`, runs par `GET /api/campaigns/<id>`, arrêt par `POST /api/jobs/stop` ;
+- le tool agent `paragone_verify` (ops `start`, `status`, `stop`) ;
+- la ligne de commande de paragone, `paragone --verify --limit N`.
+
+`limit` est obligatoire partout : il borne la dépense. Le seuil par défaut est `SOURCE_REACHED` et
+`MIXED` sans verdict ; relancer ne reteste que les leads sans verdict. Les refus de paragone
+(agents non configurés, `program_rules.yaml` absent, travail déjà en cours) sont rendus tels quels.
+
+Prérequis : un `paragone --serve` joignable (`--port`, défaut 7331) sur un projet dont la config
+porte la section `agents` et dont le dossier ou un parent porte `program_rules.yaml`.
+
+```bash
+cd hermes-plugin && ~/.hermes/hermes-agent/scripts/run-in-hermes-env python3 -m unittest discover -s tests
+```
+
 ## Captures
 
 ### Version Web

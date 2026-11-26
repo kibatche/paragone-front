@@ -2,12 +2,12 @@
 into a Hermes desktop plugin's ``plugin_api.py`` (the backend half mounted at
 ``/api/plugins/<plugin-id>/``).
 
-One ``ManagedTool`` instance = one local server (paragone, or any future tool
-that exposes an HTTP API on localhost). The React/desktop side never talks to
-that server directly: it calls ``ctx.rest`` on the plugin's own namespace,
-which this router forwards server-to-server via httpx. No browser CORS, no
-null/opaque origin, no change needed to the wrapped tool's API or security
-posture.
+One ``ManagedTool`` instance = one local server (paragone, or any tool that
+exposes an HTTP API on localhost). The React/desktop side never
+talks to that server directly: it calls ``ctx.rest`` on the plugin's own
+namespace, which this router forwards server-to-server via httpx. No browser
+CORS, no null/opaque origin, no change needed to the wrapped tool's API or
+security posture.
 
 Reuse recipe for a new tool: write zero new proxy code, just instantiate a
 new ``ManagedTool(ToolConfig(...))`` with that tool's launch command/port and
@@ -17,20 +17,61 @@ mount its ``.router``.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import time
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional, Sequence
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 
 log = logging.getLogger(__name__)
+
+# ---- binary resolution, independent of the inherited PATH ----
+#
+# The process hosting the plugin (`hermes serve` spawned over SSH by the desktop,
+# or a `systemd --user` gateway) gets a minimal PATH that lacks the bun global
+# bin dir, and reads no shell rc. A tool launched by bare name (`paragone`) is
+# therefore resolved against the well-known user bin dirs first, and the child
+# receives an explicit PATH that contains them.
+_WELL_KNOWN_BIN_DIRS: tuple[str, ...] = (
+    os.path.join(os.environ.get("BUN_INSTALL") or os.path.expanduser("~/.bun"), "bin"),
+    os.path.expanduser("~/.local/bin"),
+    "/usr/local/bin",
+    "/usr/bin",
+)
+
+_LOG_MAX_BYTES = 2 * 1024 * 1024
+_LOG_KEEP_BYTES = 512 * 1024
+
+
+def _search_path(extra: Sequence[str] = ()) -> str:
+    """@brief PATH used to resolve and to launch a managed tool: the caller's
+    extra dirs, then the well-known user bin dirs, then whatever we inherited.
+    Order is preserved and duplicates dropped."""
+    seen: set[str] = set()
+    parts: list[str] = []
+    for directory in (*extra, *_WELL_KNOWN_BIN_DIRS, *os.environ.get("PATH", "").split(os.pathsep)):
+        if directory and directory not in seen:
+            seen.add(directory)
+            parts.append(directory)
+    return os.pathsep.join(parts)
+
+
+def _resolve_binary(name: str, extra: Sequence[str] = ()) -> Optional[str]:
+    """@brief Absolute path of ``name``, or None. An argv[0] that is already a
+    path is checked for existence rather than looked up."""
+    if os.path.sep in name:
+        return name if os.access(name, os.X_OK) else None
+    return shutil.which(name, path=_search_path(extra))
 
 
 @dataclass
@@ -47,6 +88,12 @@ class ToolConfig:
     health_interval_s: float = 0.2
     stop_timeout_s: float = 5.0
     env: Optional[dict] = None
+    # Extra dirs prepended to the PATH used to resolve AND to launch the tool,
+    # for a binary living somewhere the well-known list above doesn't cover.
+    extra_path_dirs: tuple[str, ...] = field(default_factory=tuple)
+    # Where the child's stdout+stderr go. Default:
+    # $HERMES_HOME/logs/plugin-<id>.log.
+    log_path: Optional[str] = None
 
 
 class ManagedTool:
@@ -67,6 +114,8 @@ class ManagedTool:
         self._client = httpx.AsyncClient(
             base_url=f"http://{config.host}:{config.port}", timeout=30.0
         )
+        self._log_fh = None
+        self._last_error: Optional[dict] = None
         self.router = APIRouter()
         self._wire_routes()
 
@@ -86,32 +135,141 @@ class ManagedTool:
         except httpx.HTTPError:
             return False
 
+    # ---- diagnostics --------------------------------------------------
+
+    def log_file(self) -> Path:
+        """@brief Where this tool's stdout+stderr are captured."""
+        if self.config.log_path:
+            path = Path(self.config.log_path).expanduser()
+        else:
+            home = os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes")
+            path = Path(home) / "logs" / f"plugin-{self.config.id}.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def log_tail(self, limit: int = 4000) -> str:
+        """@brief Last ``limit`` bytes the tool wrote, decoded leniently."""
+        try:
+            with open(self.log_file(), "rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                handle.seek(max(0, handle.tell() - limit))
+                return handle.read().decode("utf-8", "replace")
+        except OSError:
+            return ""
+
+    def _open_log(self):
+        """@brief Append-mode handle for the child, trimmed when it grows past
+        ``_LOG_MAX_BYTES`` -- a tool restarted all day must not fill the disk."""
+        path = self.log_file()
+        try:
+            if path.exists() and path.stat().st_size > _LOG_MAX_BYTES:
+                with open(path, "rb") as handle:
+                    handle.seek(-_LOG_KEEP_BYTES, os.SEEK_END)
+                    kept = handle.read()
+                path.write_bytes(b"[... debut tronque ...]\n" + kept)
+        except OSError:
+            pass
+        handle = open(path, "ab", buffering=0)
+        handle.write(f"\n=== {self.config.id} demarrage {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())
+        return handle
+
+    def _fail(self, status: int, message: str, **fields) -> HTTPException:
+        """@brief Build an HTTPException whose body says what a human needs to
+        act, and record it for ``GET /_diag``.
+
+        The desktop host surfaces the response BODY in the error it shows and
+        logs (``httpStatusError(status, text)`` in electron-main), so anything
+        put in ``detail`` reaches the UI -- whereas an uncaught exception only
+        ever produced FastAPI's opaque "Internal Server Error".
+        """
+        detail = {"tool": self.config.id, "message": message, **fields}
+        self._last_error = dict(detail, at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+        log.error(
+            "[%s] %s | %s",
+            self.config.id,
+            message,
+            json.dumps(detail, default=str, ensure_ascii=False),
+        )
+        return HTTPException(status, detail)
+
+    # ---- lifecycle (suite) ---------------------------------------------
+
     async def ensure_running(self) -> None:
-        """Idempotent: start the tool's server if it isn't already answering."""
+        """Idempotent: start the tool's server if it isn't already answering.
+
+        Every failure path raises an HTTPException carrying the argv, the
+        resolved binary (or the dirs searched), the PATH actually used, the
+        child's exit code and the tail of its output -- never a bare
+        RuntimeError/TimeoutError, which the host could only render as a
+        contentless 500.
+        """
         if self.is_running() or await self._is_healthy():
             return
-        log.info(
-            "starting managed tool %s: %s", self.config.id, shlex.join(self.config.command)
-        )
-        self._proc = subprocess.Popen(
-            self.config.command,
-            cwd=self.config.cwd,
-            env=self.config.env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+
+        argv = list(self.config.command)
+        search_path = _search_path(self.config.extra_path_dirs)
+        resolved = _resolve_binary(argv[0], self.config.extra_path_dirs)
+        if resolved is None:
+            raise self._fail(
+                503,
+                f"executable introuvable : « {argv[0]} ». Le process qui heberge le plugin "
+                f"ne le voit dans aucun des repertoires cherches.",
+                argv=argv,
+                searchedIn=search_path.split(os.pathsep),
+                inheritedPath=os.environ.get("PATH", ""),
+                hint="installer le binaire dans l'un des repertoires cherches, "
+                "ou passer extra_path_dirs=(...) a ToolConfig",
+            )
+        argv[0] = resolved
+
+        env = dict(os.environ)
+        env.update(self.config.env or {})
+        env["PATH"] = search_path
+
+        log.info("starting managed tool %s: %s", self.config.id, shlex.join(argv))
+        self._log_fh = self._open_log()
+        try:
+            self._proc = subprocess.Popen(
+                argv,
+                cwd=self.config.cwd,
+                env=env,
+                stdout=self._log_fh,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise self._fail(
+                500,
+                f"le lancement de {self.config.id} a echoue : {exc}",
+                argv=argv,
+                cwd=self.config.cwd,
+                errno=getattr(exc, "errno", None),
+            ) from exc
+
         deadline = time.monotonic() + self.config.start_timeout_s
         while time.monotonic() < deadline:
             if await self._is_healthy():
                 return
             if self._proc.poll() is not None:
-                raise RuntimeError(
-                    f"{self.config.id} exited during startup (code {self._proc.returncode})"
+                raise self._fail(
+                    500,
+                    f"{self.config.id} s'est arrete pendant son demarrage "
+                    f"(code {self._proc.returncode}).",
+                    argv=argv,
+                    cwd=self.config.cwd,
+                    exitCode=self._proc.returncode,
+                    logPath=str(self.log_file()),
+                    logTail=self.log_tail(),
                 )
             await asyncio.sleep(self.config.health_interval_s)
-        raise TimeoutError(
-            f"{self.config.id} did not become healthy within {self.config.start_timeout_s}s"
+        raise self._fail(
+            504,
+            f"{self.config.id} n'a pas repondu sur {self.base_url}{self.config.health_path} "
+            f"en {self.config.start_timeout_s}s (le process tourne toujours).",
+            argv=argv,
+            cwd=self.config.cwd,
+            logPath=str(self.log_file()),
+            logTail=self.log_tail(),
         )
 
     async def stop(self) -> None:
@@ -124,6 +282,7 @@ class ManagedTool:
             except subprocess.TimeoutExpired:
                 proc.kill()
             self._proc = None
+            self._close_log()
             return
 
         # Nothing we hold a handle to -- but something may still be listening on
@@ -184,15 +343,10 @@ class ManagedTool:
 
     async def set_cwd(self, path: str, create: bool = False) -> None:
         """Switch the working directory the wrapped tool launches in (its
-        "project") and restart it there. The tool's own cwd is where it reads
-        its data from at startup (e.g. paragone's ``findings.db``); nothing in
-        its own config-replace API can change that without a fresh process --
-        confirmed by reading paragone's ``config.ts`` (``setConfig`` only
-        replaces ``analyze``/``classes``/``batch``, never the project root),
-        not assumed. ``create=True`` makes the directory first (for opening a
-        brand-new project); otherwise a missing directory is a 404, never
-        silently created.
-        """
+        "project") and restart it there. The tool reads its data (paragone's
+        ``findings.db``) from its cwd at startup, and its config API cannot
+        change that. ``create=True`` makes the directory first; otherwise a
+        missing directory is a 404."""
         if not os.path.isabs(path):
             raise HTTPException(400, "cwd must be an absolute path")
         if create:
@@ -207,10 +361,37 @@ class ManagedTool:
 
     _HOP_BY_HOP = {"host", "content-length", "content-encoding", "transfer-encoding", "connection"}
 
+    def _close_log(self) -> None:
+        if self._log_fh is not None:
+            try:
+                self._log_fh.close()
+            except OSError:
+                pass
+            self._log_fh = None
+
     def _wire_routes(self) -> None:
         @self.router.get("/_status")
         async def _status():
             return await self.status()
+
+        @self.router.get("/_diag")
+        async def _diag():
+            """Tout ce qu'il faut pour auditer une panne sans lire le code ni
+            fouiller le journal : argv, binaire reellement resolu, PATH employe,
+            pid qui tient le port, derniere erreur et fin du log du tool."""
+            argv = list(self.config.command)
+            search_path = _search_path(self.config.extra_path_dirs)
+            return {
+                **await self.status(),
+                "argv": argv,
+                "resolvedBinary": _resolve_binary(argv[0], self.config.extra_path_dirs),
+                "searchPath": search_path.split(os.pathsep),
+                "inheritedPath": os.environ.get("PATH", "").split(os.pathsep),
+                "pidOnPort": self._pid_listening_on_port(),
+                "logPath": str(self.log_file()),
+                "logTail": self.log_tail(),
+                "lastError": self._last_error,
+            }
 
         @self.router.post("/_start")
         async def _start():
@@ -278,15 +459,30 @@ class ManagedTool:
         async def _proxy(path: str, request: Request):
             await self.ensure_running()
             body = await request.body()
-            upstream = await self._client.request(
-                request.method,
-                "/" + path,
-                params=request.query_params,
-                content=body,
-                headers={
-                    k: v for k, v in request.headers.items() if k.lower() not in self._HOP_BY_HOP
-                },
-            )
+            try:
+                upstream = await self._client.request(
+                    request.method,
+                    "/" + path,
+                    params=request.query_params,
+                    content=body,
+                    headers={
+                        k: v
+                        for k, v in request.headers.items()
+                        if k.lower() not in self._HOP_BY_HOP
+                    },
+                )
+            except httpx.HTTPError as exc:
+                # The tool answered its health check and then died, or is
+                # wedged: without this the host saw a contentless 500.
+                raise self._fail(
+                    502,
+                    f"la requete vers {self.config.id} a echoue : "
+                    f"{type(exc).__name__}: {exc}",
+                    request=f"{request.method} /{path}",
+                    baseUrl=self.base_url,
+                    logPath=str(self.log_file()),
+                    logTail=self.log_tail(1500),
+                ) from exc
             return Response(
                 content=upstream.content,
                 status_code=upstream.status_code,

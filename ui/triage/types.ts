@@ -23,6 +23,16 @@ export type TaintNode = {
   omitted?: Record<string, number>;
 };
 
+/** Provenance du fichier d'un lead, telle que l'outil de collecte l'a donnée. */
+export type Asset = {
+  url: string | null;
+  hostname: string | null;
+  file_path: string | null;
+  referrer: string | null;
+  timestamp: string | null;
+  source: string;
+};
+
 export type Lead = {
   id: number;
   classes: string[];
@@ -33,9 +43,15 @@ export type Lead = {
   match_text: string;
   pattern?: string | null;
   reconstructed?: string | null;
+  /** Le chemin du fichier, sinon son URL. */
   file: string;
   line: number;
   column: number;
+  end_line: number;
+  end_column: number;
+  sha256: string;
+  dedup_key: string;
+  asset: Asset | null;
   lead: {
     taint?: TaintNode;
     slot?: { kind: string; index?: number; key?: string };
@@ -67,7 +83,6 @@ export type Source = { text: string; targetLine: number };
 export type Vocabulary = {
   impactClasses: string[];
   inventoryClasses: string[];
-  languages: string[];
 };
 
 export type Summary = {

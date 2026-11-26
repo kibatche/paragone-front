@@ -13,6 +13,8 @@ import os
 import sys
 from pathlib import Path
 
+from fastapi import APIRouter
+
 # tool_proxy.py sits right next to this file. Loaded by explicit file path
 # under a plugin-private module name -- NEVER `sys.path.insert` + bare
 # `import tool_proxy`. Hermes mounts every enabled plugin's plugin_api.py in
@@ -66,12 +68,12 @@ paragone = ManagedTool(
     )
 )
 
-# No prefix, no registry: paragone's own router IS this plugin's router.
-router = paragone.router
+# ManagedTool's router ends with a `/{path:path}` catch-all: any route of our own
+# is registered on `router` before it is included.
+router = APIRouter()
+router.include_router(paragone.router)
 
 # Routes end up at:
-#   GET  /api/plugins/paragone/_status
-#   POST /api/plugins/paragone/_start
-#   POST /api/plugins/paragone/_stop
+#   GET  /api/plugins/paragone/_status, POST _start / _stop / _cwd
 #   *    /api/plugins/paragone/<anything paragone's own API serves>
-#        (e.g. /openapi/json for its OpenAPI contract, /meta, ...)
+#        (e.g. /openapi/json for its OpenAPI contract, /meta, /verify, /jobs, ...)

@@ -1,7 +1,12 @@
 name: paragone
 version: 0.1.0
 description: >-
-  Plugin desktop Hermes pour paragone (triage statique de vulns client-side).
-  Proxy server-side vers le process `paragone --serve` (ManagedTool /
-  tool_proxy.py) -- pas d'iframe, pas de CORS, l'API de paragone ne change pas.
+  Plugin Hermes pour paragone (triage statique de vulns client-side). Le tool
+  agent `paragone` : neuf lectures seules sur l'API du process `paragone --serve`.
+  Le tool `paragone_verify` : lance, lit et arrête une campagne de tests live par
+  cette API. Le proxy server-side de la page desktop (ManagedTool /
+  tool_proxy.py), sans iframe ni CORS.
 author: kbtch_
+provides_tools:
+  - paragone
+  - paragone_verify

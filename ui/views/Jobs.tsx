@@ -1,6 +1,6 @@
 /**
  * Jobs.tsx — Port React fidèle de `public/src/jobs/view.js` +
- * `jobs/constants.js` : configuration en mémoire (dossier à analyser,
+ * `jobs/constants.js` : configuration en mémoire (sources de JS à analyser,
  * classes, lot), lancement du scan et du juge, suivi du travail en cours et
  * du dernier terminé (poll tant qu'un travail tourne). Même sémantique et
  * mêmes noms de classes CSS que la version vanilla.
@@ -17,13 +17,14 @@ const JOBS_POLL_MS = 1500;
 const JUDGE_CONFIRMATION =
   "Le juge dépense des tokens sur tous les leads sans jugement des classes configurées. Lancer ?";
 
-type Job = {
+export type Job = {
   id: string;
   kind: string;
   state: string;
   started_at: number;
   ended_at: number | null;
   classes: string[];
+  campaign_id: number | null;
   progress: { done: number; total: number } | null;
   scan: {
     files: number;
@@ -40,7 +41,22 @@ type Job = {
   error: string | null;
 };
 
-type Config = { analyze?: string; classes: string[]; batch: number };
+type SourceKey = "analyzeDir" | "analyzeJxscout" | "analyzeKatana";
+type Config = Record<SourceKey, string[]> & { classes: string[]; batch: number };
+
+/** Les trois sources de JS, dans l'ordre d'affichage . */
+const SOURCES: { key: SourceKey; label: string; hint: string }[] = [
+  { key: "analyzeDir", label: "Dossiers de JS", hint: "un chemin absolu par ligne : dossier ou fichier JS" },
+  { key: "analyzeJxscout", label: "Bases jxscout", hint: "un chemin absolu par ligne : db.sql" },
+  { key: "analyzeKatana", label: "Sorties katana", hint: "un chemin absolu par ligne : fichier JSONL" },
+];
+
+const toLines = (paths: string[] | undefined) => (paths ?? []).join("\n");
+const fromLines = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
 
 function describeValue(value: unknown): string {
   if (value === null || value === undefined) return "";
@@ -79,6 +95,7 @@ function JobCard({ title, job }: { title: string; job: Job | null }) {
                 ))}
               </span>,
             ],
+            ["campagne", job.campaign_id === null ? null : `#${job.campaign_id}`],
             ["erreur", job.error ? <span className="bad">{job.error}</span> : null],
           ]}
         />
@@ -104,16 +121,20 @@ function ConfigForm({
   config: Config;
   vocabulary: Vocabulary;
   onSave: (config: Config) => Promise<void>;
-  /** Navigateur de dossiers/fichiers pour "Dossier à analyser" -- Hermes
+  /** Navigateur de dossiers/fichiers pour les sources à analyser -- Hermes
    * seulement (dépend du proxy `_fs/list`) ; absent en standalone, où le
    * champ reste un texte libre, comme avant. */
   fsRest?: RestFn;
   fsNs?: string;
   cwd?: string;
 }) {
-  const [analyze, setAnalyze] = useState(config.analyze ?? "");
+  const [paths, setPaths] = useState<Record<SourceKey, string>>({
+    analyzeDir: toLines(config.analyzeDir),
+    analyzeJxscout: toLines(config.analyzeJxscout),
+    analyzeKatana: toLines(config.analyzeKatana),
+  });
   const [batch, setBatch] = useState(config.batch);
-  const [browsing, setBrowsing] = useState(false);
+  const [browsing, setBrowsing] = useState<SourceKey | null>(null);
   const chosen = new Set(config.classes.map((c) => c.toUpperCase()));
   const [checked, setChecked] = useState<Set<string>>(
     new Set(vocabulary.impactClasses.filter((cls) => chosen.has(cls) || chosen.has("ALL"))),
@@ -129,15 +150,22 @@ function ConfigForm({
     });
   };
 
-  const pick = (path: string) => {
-    setAnalyze(path);
-    setBrowsing(false);
+  const pick = (key: SourceKey, path: string) => {
+    setPaths((prev) => ({ ...prev, [key]: [...fromLines(prev[key]), path].join("\n") }));
+    setBrowsing(null);
   };
 
   const save = async () => {
     try {
-      await onSave({ analyze: analyze.trim(), classes: [...checked], batch });
-      setStatus({ kind: "ok", text: `✓ enregistré : ${analyze.trim()} · ${[...checked].join(", ")} · lot ${batch}` });
+      const lists = {
+        analyzeDir: fromLines(paths.analyzeDir),
+        analyzeJxscout: fromLines(paths.analyzeJxscout),
+        analyzeKatana: fromLines(paths.analyzeKatana),
+      };
+      await onSave({ ...lists, classes: [...checked], batch });
+      setError(null);
+      const count = Object.values(lists).reduce((sum, list) => sum + list.length, 0);
+      setStatus({ kind: "ok", text: `✓ enregistré : ${count} source(s) · ${[...checked].join(", ")} · lot ${batch}` });
     } catch (error) {
       setStatus(null);
       setError(error);
@@ -148,43 +176,41 @@ function ConfigForm({
 
   return (
     <div className="card form">
-      <label>
-        Dossier à analyser
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            value={analyze}
-            onChange={(e) => setAnalyze(e.target.value)}
-            placeholder="chemin absolu du dossier ou du fichier"
-            className="flex-1"
-          />
-          {fsRest && fsNs !== undefined ? (
-            <button type="button" onClick={() => setBrowsing(true)}>
-              Parcourir…
-            </button>
-          ) : null}
-        </div>
-      </label>
+      {SOURCES.map(({ key, label, hint }) => (
+        <label key={key}>
+          {label}
+          <div className="flex items-start gap-2">
+            <textarea
+              rows={2}
+              value={paths[key]}
+              onChange={(e) => setPaths((prev) => ({ ...prev, [key]: e.target.value }))}
+              placeholder={hint}
+              className="flex-1"
+            />
+            {fsRest && fsNs !== undefined ? (
+              <button type="button" onClick={() => setBrowsing(key)}>
+                Parcourir…
+              </button>
+            ) : null}
+          </div>
+        </label>
+      ))}
       {browsing && fsRest && fsNs !== undefined ? (
         <Modal
-          title="Dossier à analyser"
-          subtitle="un dossier de JS beautifié, ou un fichier isolé"
-          onClose={() => setBrowsing(false)}
+          title={SOURCES.find((source) => source.key === browsing)?.label ?? ""}
+          subtitle="le chemin choisi s'ajoute à la liste"
+          onClose={() => setBrowsing(null)}
         >
           <FolderBrowser
             rest={fsRest}
             ns={fsNs}
-            // Préselection sur le dossier du projet actif : le workflow de
-            // kbtch_ implique souvent un symlink vers jxscout au sein de
-            // l'arbo de travail, donc le point de départ le plus utile est le
-            // projet lui-même, pas la racine du système ou le home.
-            start={analyze || cwd}
+            start={fromLines(paths[browsing]).at(-1) ?? cwd}
             includeFiles
-            onPickFile={pick}
-            onChoose={(listing) => pick(listing.path)}
+            onPickFile={(path) => pick(browsing, path)}
+            onChoose={(listing) => pick(browsing, listing.path)}
           />
           <div className="actions">
-            <button type="button" onClick={() => setBrowsing(false)}>
+            <button type="button" onClick={() => setBrowsing(null)}>
               Annuler
             </button>
           </div>

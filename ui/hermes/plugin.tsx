@@ -21,6 +21,7 @@ import { StatsView } from "../views/Stats";
 import { CorpusView } from "../views/Corpus";
 import { TriageView } from "../views/Triage";
 import { JobsView } from "../views/Jobs";
+import { VerifyView } from "../views/Verify";
 import { ProjectTab } from "../components/ProjectTab";
 import { IMPACT_MODE, INVENTORY_MODE } from "../triage/constants";
 import type { Vocabulary } from "../triage/types";
@@ -113,7 +114,7 @@ function ParagoneTabs({
   statusControl: ReactNode;
 }) {
   const [tab, setTab] = useState<
-    "project" | "jobs" | "triage" | "inventory" | "corpus" | "stats" | "reference" | "debug"
+    "project" | "jobs" | "triage" | "inventory" | "verify" | "corpus" | "stats" | "reference" | "debug"
   >("triage");
   // Renvoi "Stats → Triage filtré" (StatsView::onOpenTriage) : state React
   // ordinaire, PAS le hash -- voir shell/hash.ts pour pourquoi ce plugin ne
@@ -137,6 +138,7 @@ function ParagoneTabs({
     { id: "jobs", label: "Scan & Juge" },
     { id: "triage", label: "Triage" },
     { id: "inventory", label: "Inventaires" },
+    { id: "verify", label: "Vérification" },
     { id: "corpus", label: "Corpus" },
     { id: "stats", label: "Statistiques" },
     { id: "reference", label: "Référentiel" },
@@ -166,6 +168,7 @@ function ParagoneTabs({
         {tab === "triage" ? (
           <TriageView api={api} vocabulary={vocabulary} mode={IMPACT_MODE} initialFilters={pendingFilters} />
         ) : null}
+        {tab === "verify" ? <VerifyView api={api} /> : null}
         {tab === "inventory" ? <TriageView api={api} vocabulary={vocabulary} mode={INVENTORY_MODE} /> : null}
       </div>
     </div>

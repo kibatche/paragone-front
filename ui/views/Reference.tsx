@@ -23,15 +23,14 @@ const ENUMS: [string, string][] = [
 
 type Meta = { root: string; dbPath: string; apiVersion: string };
 type Vocabulary = {
-  defaultLanguage: string;
-  legends: Record<string, Record<string, Record<string, string>>>;
+  legends: Record<string, Record<string, string>>;
   [key: string]: unknown;
 };
 type AnalyzerReference = { url: string; label: string };
 type Analyzer = {
   name: string;
   classes: string[];
-  guidance: Record<string, Record<string, string>>;
+  guidance: Record<string, string>;
   references: AnalyzerReference[];
 };
 
@@ -60,8 +59,7 @@ export function ReferenceView({ api }: { api: ParagoneApi }) {
   if (error) return <ErrorMessage error={error} />;
   if (!meta || !vocabulary || !analyzers) return <div>chargement…</div>;
 
-  const lang = vocabulary.defaultLanguage;
-  const legend = vocabulary.legends[lang] ?? {};
+  const legend = vocabulary.legends;
 
   return (
     <div className="page">
@@ -79,7 +77,7 @@ export function ReferenceView({ api }: { api: ParagoneApi }) {
         </div>
       </Section>
 
-      <Section title="Vocabulaire" aside={`langue par défaut : ${lang}`}>
+      <Section title="Vocabulaire" aside={null}>
         <div className="card">
           <KvGrid
             pairs={ENUMS.map(([label, key]) => [
@@ -116,7 +114,7 @@ export function ReferenceView({ api }: { api: ParagoneApi }) {
               title: "consigne",
               cell: (a: Analyzer) => (
                 <div className="guidance-list">
-                  {Object.entries(a.guidance[lang] ?? {}).map(([cls, text]) => (
+                  {Object.entries(a.guidance).map(([cls, text]) => (
                     <p key={cls}>
                       <ClsTag cls={cls} /> {text}
                     </p>

@@ -41,7 +41,6 @@ export type TriageState = {
   duplicates: Duplicate[];
   source: Source | null;
   sourceError: unknown;
-  lang: string;
   lastDecision: { id: number; before: { score: string | null; note: string | null } | null } | null;
 };
 
@@ -50,7 +49,6 @@ export type TriageApi = {
   reload: () => Promise<void>;
   loadMore: () => Promise<void>;
   open: (id: number) => Promise<void>;
-  setLang: (lang: string) => Promise<void>;
   setFilter: (key: string, value: string) => Promise<void>;
   setMask: (key: string, isOn: boolean) => Promise<void>;
   step: (delta: number) => Promise<void>;
@@ -86,7 +84,6 @@ export function useTriage(
     duplicates: [],
     source: null,
     sourceError: null,
-    lang: "fr",
     lastDecision: null,
   }));
   // `stateRef` est la source de vérité SYNCHRONE de l'état. `setState` ne
@@ -130,7 +127,7 @@ export function useTriage(
       }));
       const [lead, dossier, duplicates] = await Promise.all([
         api.getLead(id) as Promise<Lead>,
-        api.getDossier(id, stateRef.current.lang) as Promise<DossierData>,
+        api.getDossier(id) as Promise<DossierData>,
         api.listDuplicates(id) as Promise<Duplicate[]>,
       ]);
       if (stateRef.current.selectedId !== id) return;
@@ -182,16 +179,6 @@ export function useTriage(
     commit((s) => ({ ...s, items: [], isDone: false }));
     await Promise.all([loadMore(mine), refreshCounts(mine)]);
   }, [loadMore, refreshCounts]);
-
-  const setLang = useCallback(
-    async (lang: string) => {
-      commit((s) => ({ ...s, lang }));
-      if (stateRef.current.selectedId === null) return;
-      const dossier = (await api.getDossier(stateRef.current.selectedId, lang)) as DossierData;
-      commit((s) => ({ ...s, dossier }));
-    },
-    [api],
-  );
 
   const setFilter = useCallback(
     async (key: string, value: string) => {
@@ -290,7 +277,6 @@ export function useTriage(
       reload,
       loadMore: () => loadMore(),
       open,
-      setLang,
       setFilter,
       setMask,
       step,
@@ -299,6 +285,6 @@ export function useTriage(
       clearReview,
       openInEditor,
     }),
-    [state, reload, loadMore, open, setLang, setFilter, setMask, step, decide, undo, clearReview, openInEditor],
+    [state, reload, loadMore, open, setFilter, setMask, step, decide, undo, clearReview, openInEditor],
   );
 }

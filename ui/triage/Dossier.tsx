@@ -22,7 +22,7 @@ import { SLOT_LABELS, SOURCE_KIND, UNJUDGED } from "./constants";
 import { codeSteps, isSanitized, originLines, sanitizerLabel } from "./codeSteps";
 import { CodeView, type CodeViewHandle } from "./CodeView";
 import type { TriageApi } from "./useTriage";
-import type { ClassFrame, DossierData, Duplicate, Finding, Judgement, Lead } from "./types";
+import type { Asset, ClassFrame, DossierData, Duplicate, Finding, Judgement, Lead } from "./types";
 
 type ApiError = { detail?: string } | Error;
 
@@ -253,6 +253,24 @@ function RenderOrigins({
   );
 }
 
+/** D'où vient le fichier : ce que l'outil de collecte a donné (URL, page de référence, date). */
+function Provenance({ asset }: { asset: Asset | null }) {
+  if (!asset) return null;
+  return (
+    <Section title="Provenance" aside={asset.source}>
+      <KvGrid
+        pairs={[
+          ["url", asset.url ? <code>{asset.url}</code> : null],
+          ["hostname", asset.hostname],
+          ["fichier", asset.file_path ? <code>{asset.file_path}</code> : null],
+          ["référent", asset.referrer ? <code>{asset.referrer}</code> : null],
+          ["collecté", asset.timestamp],
+        ]}
+      />
+    </Section>
+  );
+}
+
 function RenderDuplicates({ duplicates, onOpen }: { duplicates: Duplicate[]; onOpen: (id: number) => void }) {
   if (!duplicates.length) return null;
   return (
@@ -433,6 +451,7 @@ export function Dossier({
           showAll={showAllOrigins}
           onToggleAll={() => setShowAllOrigins((v) => !v)}
         />
+        <Provenance asset={lead.asset} />
         <Section title="Code" aside="fichier source">
           {sourceError ? (
             <Message

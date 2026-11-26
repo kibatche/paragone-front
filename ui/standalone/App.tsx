@@ -17,6 +17,7 @@ import { StatsView } from "../views/Stats";
 import { CorpusView } from "../views/Corpus";
 import { TriageView } from "../views/Triage";
 import { JobsView } from "../views/Jobs";
+import { VerifyView } from "../views/Verify";
 import { filtersFromParams } from "../triage/useTriage";
 import { navigateHash, resolveRouteName, useHash } from "../shell/hash";
 import { IMPACT_MODE, INVENTORY_MODE } from "../triage/constants";
@@ -30,6 +31,7 @@ const TABS = [
   { id: "stats", label: "Statistiques" },
   { id: "reference", label: "Référentiel" },
   { id: "jobs", label: "Scan & Juge" },
+  { id: "verify", label: "Vérification" },
 ] as const;
 
 const TAB_IDS = TABS.map((t) => t.id);
@@ -88,6 +90,7 @@ export function App({ api }: { api: ParagoneApi }) {
           />
         ) : null}
         {tab === "jobs" ? <JobsView api={api} vocabulary={vocabulary} /> : null}
+        {tab === "verify" ? <VerifyView api={api} /> : null}
       </main>
     </>
   );
